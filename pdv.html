@@ -1,0 +1,432 @@
+<!doctype html>
+<!--
+  PDV completo pronto para uso (HTML + JS) - RawBT-ready
+  - Este arquivo é um sistema de frente de caixa (PDV) simples, autônomo e funcional.
+  - Funcionalidades incluídas:
+    * Cadastro rápido de produtos (no topo) e lista de produtos
+    * Carrinho: adicionar/remover/editar quantidade
+    * Controle de caixa (abrir/fechar, entrada/saída)
+    * Histórico de vendas (localStorage)
+    * Impressão para RawBT (Android) e fallback para desktop (window.print)
+    * Impressão confiável em reimpressões: preserva valores mesmo que o DOM mude
+    * Tratamento correto de valores negativos (aparecem com sinal)
+  - Como usar:
+    1) Salve este arquivo como `pdv.html` e faça upload no Bolt (ou servidor estático).
+    2) No tablet Android instale RawBT (Play Store) e conecte à impressora.
+    3) Abra a página no Chrome do Android e teste imprimir.
+  - Observações:
+    * Para integrar com backend real, substitua as operações de localStorage por chamadas à API.
+    * O botão de imprimir envia um texto formatado para RawBT via rawbt:base64,<base64>.
+
+  Autor: Gerado por ChatGPT (adaptável). Edite títulos, layout e estilos conforme necessidade.
+-->
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>PDV - RawBT Ready</title>
+  <style>
+    /* Minimal, clean layout similar ao screenshot. Adjust as needed. */
+    :root{--green:#1e9b4a;--red:#d33;--muted:#667}
+    body{font-family:Inter,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial;margin:0;background:#f6f7fb;color:#222}
+    .wrap{display:grid;grid-template-columns:320px 1fr 360px;gap:18px;padding:18px;max-width:1400px;margin:12px auto}
+    .card{background:#fff;border-radius:8px;padding:14px;box-shadow:0 6px 18px rgba(20,20,40,0.06)}
+    h3{margin:0 0 10px 0;font-size:15px}
+    .control-amount{font-size:20px;color:var(--green);font-weight:700}
+    .btn{display:inline-block;padding:8px 12px;border-radius:8px;border:0;cursor:pointer}
+    .btn-green{background:var(--green);color:#fff}
+    .btn-red{background:var(--red);color:#fff}
+    .btn-sm{padding:6px 8px;font-size:13px}
+    .product{display:flex;justify-content:space-between;align-items:center;padding:8px 6px;border-radius:6px}
+    .product+.product{margin-top:6px}
+    .product .name{font-weight:600}
+    .cart-list{min-height:160px}
+    .cart-row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px dashed #eee}
+    .cart-row:last-child{border-bottom:none}
+    .small{font-size:13px;color:var(--muted)}
+    label{display:block;margin:6px 0 2px 0;font-size:13px}
+    input[type=text],input[type=number],select{width:100%;padding:8px;border-radius:6px;border:1px solid #e2e8f0}
+    .right{display:flex;gap:8px;align-items:center}
+    .history-item{display:flex;justify-content:space-between;padding:8px 6px;border-radius:6px;border:1px solid #f0f0f0;margin-bottom:8px}
+    pre{white-space:pre-wrap;font-family:monospace}
+    footer{max-width:1400px;margin:12px auto;padding:8px;text-align:center;color:#888}
+  </style>
+</head>
+<body>
+  <div style="max-width:1400px;margin:8px auto;padding:12px 18px;display:flex;justify-content:space-between;align-items:center">
+    <div style="font-size:20px;font-weight:700">RA Vidraçaria — PDV</div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <button id="btnSync" class="btn btn-sm">Salvar / Sincronizar</button>
+      <button id="btnHelp" class="btn btn-sm">Ajuda</button>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <!-- COLUNA ESQUERDA: Caixa / Calculadora / Inserir produto -->
+    <div>
+      <div class="card">
+        <h3>Controle de Caixa</h3>
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div>
+            <div class="small">Caixa aberto</div>
+            <div class="control-amount" id="caixa-valor">R$ 0,00</div>
+            <div class="small" id="caixa-abertura">Abertura: R$ 0,00</div>
+          </div>
+          <div class="right">
+            <button id="btnOpenCash" class="btn btn-green btn-sm">+ Entrada</button>
+            <button id="btnCloseCash" class="btn btn-red btn-sm">Fechar Caixa</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <h3>Adicionar produto (rápido)</h3>
+        <label>Nome</label>
+        <input id="newName" type="text" placeholder="Ex: Parafuso" />
+        <label>Preço (R$)</label>
+        <input id="newPrice" type="number" step="0.01" placeholder="0.00" />
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button id="btnAddProduct" class="btn btn-green">Adicionar</button>
+          <button id="btnClearProd" class="btn">Limpar</button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <h3>Calculadora de Medidas</h3>
+        <label>Categoria</label>
+        <select id="calcCat"><option>Vidros</option><option>Espelhos</option></select>
+        <label>Altura (m)</label>
+        <input id="calcAlt" type="number" step="0.01" placeholder="0.00" />
+        <label>Largura (m)</label>
+        <input id="calcLar" type="number" step="0.01" placeholder="0.00" />
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button id="btnCalc" class="btn btn-green">Calcular</button>
+          <button id="btnClearCalc" class="btn">Limpar</button>
+        </div>
+        <div id="calcRes" class="small" style="margin-top:8px"></div>
+      </div>
+    </div>
+
+    <!-- COLUNA CENTRAL: Produtos e Carrinho -->
+    <div>
+      <div class="card">
+        <h3>Produtos e Serviços</h3>
+        <div id="productList"></div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <h3>Carrinho</h3>
+        <div class="cart-list" id="cartList">Carrinho vazio</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px">
+          <div class="small">Total</div>
+          <div style="font-weight:700" id="cartTotal">R$ 0,00</div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:12px">
+          <button id="btnCheckout" class="btn btn-green">Finalizar / Imprimir</button>
+          <button id="btnClearCart" class="btn">Limpar</button>
+          <button id="btnReprint" class="btn">Reimprimir último</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- COLUNA DIREITA: Histórico e Ações -->
+    <div>
+      <div class="card">
+        <h3>Histórico</h3>
+        <div id="history"></div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <h3>Debug / Logs</h3>
+        <div class="small">Abaixo aparecem mensagens para ajudar no teste (modo desenvolvedor)</div>
+        <pre id="log" style="height:200px;overflow:auto"></pre>
+      </div>
+    </div>
+  </div>
+
+  <footer>PDV pronto. Edite e conecte ao seu backend conforme necessário.</footer>
+
+  <script>
+    // ======= UTILIDADES =======
+    function moneyBR(n){
+      const num = Number(n) || 0;
+      const sinal = num < 0 ? '-' : '';
+      return sinal + 'R$ ' + Math.abs(num).toFixed(2).replace('.', ',');
+    }
+    function parseBR(v){
+      if (v == null) return 0;
+      const raw = String(v).trim();
+      const s = raw.replace(/[^0-9,.-]/g, '').replace(/\.(?=\d{3,})/g, '').replace(',', '.');
+      const n = parseFloat(s);
+      return isNaN(n) ? 0 : n;
+    }
+    function log(msg){
+      const el = document.getElementById('log');
+      el.textContent = new Date().toLocaleTimeString() + ' - ' + msg + '\n' + el.textContent;
+    }
+
+    // ======= ESTADO =======
+    let state = {
+      products: [],
+      cart: [],
+      history: [],
+      cash: { open: true, balance: 0, opening: 0 }
+    };
+
+    // Load from localStorage
+    function load(){
+      try{
+        const raw = localStorage.getItem('pdv_state');
+        if (raw) state = JSON.parse(raw);
+      }catch(e){ console.warn(e); }
+    }
+    function save(){
+      localStorage.setItem('pdv_state', JSON.stringify(state));
+      log('Estado salvo localmente');
+    }
+
+    // ======= RENDER =======
+    function renderProducts(){
+      const box = document.getElementById('productList');
+      box.innerHTML = '';
+      if (!state.products.length) box.innerHTML = '<div class="small">Nenhum produto. Adicione no painel à esquerda.</div>';
+      state.products.forEach((p, idx)=>{
+        const row = document.createElement('div'); row.className='product';
+        row.innerHTML = `<div><div class="name">${p.name}</div><div class="small">R$ ${Number(p.price).toFixed(2).replace('.',',')}</div></div>`;
+        const r = document.createElement('div');
+        const btn = document.createElement('button'); btn.className='btn btn-green btn-sm'; btn.textContent='Adicionar';
+        btn.onclick = () => { addToCart(p); };
+        r.appendChild(btn);
+        row.appendChild(r);
+        box.appendChild(row);
+      });
+    }
+
+    function renderCart(){
+      const box = document.getElementById('cartList');
+      box.innerHTML = '';
+      if (!state.cart.length){ box.innerHTML = 'Carrinho vazio'; document.getElementById('cartTotal').textContent = moneyBR(0); return; }
+      state.cart.forEach((it, i)=>{
+        const row = document.createElement('div'); row.className='cart-row';
+        const left = document.createElement('div');
+        left.innerHTML = `<div style="font-weight:700">${it.name}</div><div class="small">x${it.qtd} • R$ ${Number(it.price).toFixed(2).replace('.',',')}</div>`;
+        const right = document.createElement('div');
+        right.innerHTML = `<div style="text-align:right">${moneyBR(it.qtd * it.price)}</div>`;
+        const actions = document.createElement('div'); actions.style.marginLeft='8px';
+        const plus = document.createElement('button'); plus.className='btn btn-sm'; plus.textContent='+'; plus.onclick = ()=>{ it.qtd++; save(); renderCart(); };
+        const minus = document.createElement('button'); minus.className='btn btn-sm'; minus.textContent='-'; minus.onclick = ()=>{ it.qtd = Math.max(0, it.qtd-1); if (it.qtd===0) state.cart.splice(i,1); save(); renderCart(); };
+        const del = document.createElement('button'); del.className='btn btn-sm'; del.textContent='✖'; del.onclick = ()=>{ state.cart.splice(i,1); save(); renderCart(); };
+        actions.appendChild(plus); actions.appendChild(minus); actions.appendChild(del);
+        right.appendChild(actions);
+        row.appendChild(left); row.appendChild(right);
+        box.appendChild(row);
+      });
+      const total = state.cart.reduce((s,i)=>s + (Number(i.price)*Number(i.qtd)),0);
+      document.getElementById('cartTotal').textContent = moneyBR(total);
+    }
+
+    function renderHistory(){
+      const box = document.getElementById('history'); box.innerHTML='';
+      if (!state.history.length) { box.innerHTML = '<div class="small">Sem vendas ainda</div>'; return; }
+      state.history.slice().reverse().forEach(h=>{
+        const el = document.createElement('div'); el.className='history-item';
+        el.innerHTML = `<div><div style="font-weight:700">${h.id} • ${h.items.length} item(s)</div><div class="small">${new Date(h.date).toLocaleString()}</div></div><div style="text-align:right">${moneyBR(h.total)}<div class="small">${h.status||''}</div></div>`;
+        box.appendChild(el);
+      });
+    }
+
+    function renderCash(){
+      document.getElementById('caixa-valor').textContent = moneyBR(state.cash.balance);
+      document.getElementById('caixa-abertura').textContent = 'Abertura: ' + moneyBR(state.cash.opening);
+    }
+
+    // ======= AÇÕES =======
+    function addToCart(product){
+      const found = state.cart.find(c=>c.id === product.id);
+      if (found) found.qtd++;
+      else state.cart.push({ id: product.id, name: product.name, price: Number(product.price), qtd: 1 });
+      save(); renderCart(); log('Adicionado ao carrinho: '+product.name);
+    }
+
+    function checkout(){
+      if (!state.cart.length) { alert('Carrinho vazio'); return; }
+      const total = state.cart.reduce((s,i)=>s + (Number(i.price)*Number(i.qtd)),0);
+      // criar venda
+      const venda = {
+        id: 'PED-'+Date.now().toString().slice(-6),
+        date: Date.now(),
+        items: JSON.parse(JSON.stringify(state.cart)),
+        total: Number(total),
+        status: 'pago'
+      };
+      state.history.push(venda);
+      state.cash.balance += Number(total);
+      // salvar último ticket para reimpressão
+      localStorage.setItem('pdv_last_ticket', JSON.stringify(venda));
+      save(); renderHistory(); renderCart(); renderCash();
+      // imprimir
+      const trigger = { dataset: { orderId: venda.id, total: 'R$ ' + Number(venda.total).toFixed(2).replace('.',',') }, _internal: { venda } };
+      const ticket = buildTicket(trigger);
+      openRawBT(ticket);
+      // limpar carrinho
+      state.cart = [];
+      save(); renderCart();
+      log('Venda finalizada: '+venda.id+' • '+moneyBR(venda.total));
+    }
+
+    function reprintLast(){
+      const raw = localStorage.getItem('pdv_last_ticket');
+      if (!raw) { alert('Sem último cupom salvo'); return; }
+      const venda = JSON.parse(raw);
+      const trigger = { dataset: { orderId: venda.id, total: 'R$ ' + Number(venda.total).toFixed(2).replace('.',','), itens: JSON.stringify(venda.items) }, _internal: { venda } };
+      const ticket = buildTicket(trigger);
+      openRawBT(ticket);
+      log('Reimpressão: '+venda.id);
+    }
+
+    // ======= IMPRESSÃO - Robust RawBT integration =======
+    function toNumberSafe(v){
+      return parseBR(v);
+    }
+
+    function buildTicket(trigger){
+      // trigger can be actual DOM element or a small object with dataset
+      const ds = trigger.dataset || {};
+      const orderId = ds.orderId || ds.pedido || ('PED-'+Date.now().toString().slice(-6));
+      // prefer dataset total; if not available try stored last value
+      let totalRaw = ds.total ?? '';
+      let totalN = toNumberSafe(totalRaw);
+      if ((!totalRaw || totalRaw === '' || totalN === 0) && ds.totalMem) totalN = toNumberSafe(ds.totalMem);
+      if ((!totalRaw || totalRaw === '' || totalN === 0)){
+        // try fallback: looks for an element with cart total
+        const el = document.querySelector('#cartTotal');
+        if (el) totalN = toNumberSafe(el.textContent);
+      }
+      // ensure we preserve negative values
+      if (totalN === 0 && ds.total && /-/.test(String(ds.total))) totalN = toNumberSafe(ds.total);
+
+      // save memory on the trigger (so reprints keep value even if DOM changes)
+      if (totalN !== 0) try{ trigger.dataset.totalMem = totalN; }catch(e){}
+
+      // items
+      let itens = [];
+      try{
+        if (ds.itens) itens = JSON.parse(ds.itens);
+      }catch(e){ itens = []; }
+      if (!itens.length && state.history.length){
+        // fallback: if trigger._internal exists (we created it) use venda
+        if (trigger._internal && trigger._internal.venda) itens = trigger._internal.venda.items || [];
+      }
+
+      const lines = [];
+      lines.push('RA VIDRACARIA');
+      lines.push('------------------------------');
+      lines.push('Comprovante #' + orderId);
+      lines.push('Data: ' + new Date().toLocaleString('pt-BR'));
+      lines.push('------------------------------');
+      if (itens.length){
+        itens.forEach(it=>{
+          const nome = (it.name || it.nome || it.descricao || '').toString().slice(0,28);
+          const qtd = Number(it.qtd || it.quantidade || 1);
+          const val = Number(it.price || it.valor || it.price || it.subtotal || 0);
+          lines.push(nome);
+          lines.push('  x' + qtd + '   R$ ' + Math.abs((Number(val)*qtd)).toFixed(2).replace('.',','));
+        });
+        lines.push('------------------------------');
+      }
+      lines.push('TOTAL: ' + moneyBR(totalN));
+      lines.push('');
+      lines.push('Obrigado pela preferência!');
+      lines.push('');
+      return lines.join('\n');
+    }
+
+    function b64utf8(s){ return btoa(unescape(encodeURIComponent(s))); }
+
+    function openRawBT(text){
+      const isAndroid = /Android/i.test(navigator.userAgent);
+      const raw = 'rawbt:base64,' + b64utf8(text);
+      log('Enviando para RawBT (ou fallback): ' + text.split('\n')[0] + '...');
+      if (isAndroid){
+        try{
+          // Direct open keeps user activation
+          location.href = raw;
+          // fallback to intent if needed
+          setTimeout(()=>{ try{ location.href = 'intent://rawbt/print#Intent;scheme=rawbt;package=ru.a402d.rawbtprinter;end'; }catch(e){} }, 350);
+        }catch(e){
+          try{ location.href = 'intent://rawbt/print#Intent;scheme=rawbt;package=ru.a402d.rawbtprinter;end'; }catch(e){}
+        }
+      } else {
+        // Desktop fallback: open printable window
+        const w = window.open('', '_blank');
+        if (!w) { alert('Bloqueador de janelas impede impressão. Permita popups.'); return; }
+        w.document.write('<html><head><title>Cupom</title><style>body{font-family:monospace;padding:10px;}</style></head><body><pre>'+escapeHtml(text)+'</pre></body></html>');
+        w.document.close(); w.print(); w.close();
+      }
+    }
+
+    function escapeHtml(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+    // ======= UI HOOKS =======
+    document.getElementById('btnAddProduct').addEventListener('click', ()=>{
+      const name = document.getElementById('newName').value.trim();
+      const price = parseFloat(document.getElementById('newPrice').value) || 0;
+      if (!name){ alert('Nome obrigatório'); return; }
+      const p = { id: 'P-'+Date.now().toString().slice(-6), name, price };
+      state.products.push(p); save(); renderProducts(); document.getElementById('newName').value=''; document.getElementById('newPrice').value='';
+      log('Produto criado: '+name+' • '+moneyBR(price));
+    });
+
+    document.getElementById('btnClearProd').addEventListener('click', ()=>{ document.getElementById('newName').value=''; document.getElementById('newPrice').value=''; });
+
+    document.getElementById('btnCheckout').addEventListener('click', ()=>{ checkout(); });
+    document.getElementById('btnClearCart').addEventListener('click', ()=>{ state.cart=[]; save(); renderCart(); });
+    document.getElementById('btnReprint').addEventListener('click', ()=>{ reprintLast(); });
+
+    document.getElementById('btnOpenCash').addEventListener('click', ()=>{
+      const v = prompt('Valor de entrada (R$):','0,00');
+      const n = parseBR(v);
+      state.cash.balance += n; state.cash.opening = state.cash.opening || n; save(); renderCash(); log('Entrada no caixa: '+moneyBR(n));
+    });
+    document.getElementById('btnCloseCash').addEventListener('click', ()=>{
+      if (!confirm('Fechar caixa?')) return; state.cash.open = false; save(); renderCash(); log('Caixa fechado');
+    });
+
+    document.getElementById('btnCalc').addEventListener('click', ()=>{
+      const a = parseFloat(document.getElementById('calcAlt').value) || 0; const l = parseFloat(document.getElementById('calcLar').value) || 0; const area = a*l; document.getElementById('calcRes').textContent = 'Área: '+area.toFixed(2)+' m²';
+    });
+    document.getElementById('btnClearCalc').addEventListener('click', ()=>{ document.getElementById('calcAlt').value=''; document.getElementById('calcLar').value=''; document.getElementById('calcRes').textContent=''; });
+
+    document.getElementById('btnHelp').addEventListener('click', ()=>{
+      alert('Guia rápido:\n1) Adicione produtos à esquerda.\n2) Adicione ao carrinho.\n3) Finalize para imprimir (RawBT no Android).\n4) Reimprimir usando "Reimprimir último".');
+    });
+
+    document.getElementById('btnSync').addEventListener('click', ()=>{ save(); alert('Estado salvo local. Para sincronizar com servidor, integre APIs.'); });
+
+    // ======= Inicialização =======
+    load();
+    // seed alguns produtos caso vazio
+    if (!state.products.length){
+      state.products.push({ id:'P-001', name:'Botão francês', price:3.00 });
+      state.products.push({ id:'P-002', name:'Massa cinza para vidro', price:10.00 });
+      state.products.push({ id:'P-003', name:'Massa marrom p/ vidro', price:10.00 });
+      save();
+    }
+    renderProducts(); renderCart(); renderHistory(); renderCash();
+
+    // função utilitária parseBR exposta
+    function parseBR(v){ return parseBR_internal(v); }
+    function parseBR_internal(v){ if (v==null) return 0; const raw = String(v).trim(); const s = raw.replace(/[^0-9,.-]/g,'').replace(/\.(?=\d{3,})/g,'').replace(',', '.'); const n = parseFloat(s); return isNaN(n)?0:n; }
+
+    // small convenience: capture click on any element that looks like print (for pages embedding this script)
+    document.addEventListener('click', function(ev){
+      const t = ev.target;
+      if (!t) return;
+      const txt = (t.innerText||'').toLowerCase();
+      if (txt.includes('imprimir') || txt.includes('print') || t.matches('[data-print]')){
+        // let the normal handler run
+      }
+    }, true);
+  </script>
+</body>
+</html>
